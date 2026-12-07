@@ -1,0 +1,163 @@
+modules:
+  jira:issuePanel:
+    - key: compliancegate-issue-panel
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: ComplianceGate
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  jira:projectPage:
+    - key: compliancegate-release-radar
+      resource: projectPage
+      resolver:
+        function: resolver
+      render: native
+      title: ComplianceGate Radar
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  rovo:mcp:
+    - key: compliancegate-mcp-server
+      name: ComplianceGate MCP
+      tools:
+        - audit-issue-compliance
+        - audit-project-release
+        - publish-compliance-report
+        - add-remediation-checklist
+
+  rovo:agent:
+    - key: compliancegate-auditor-agent
+      name: ComplianceGate Assistant
+      description: Helps teams review Jira and Confluence readiness for SOC2, HIPAA, ISO-27001, and PCI-DSS.
+      prompt: >
+        You are ComplianceGate Assistant, a helpful documentation and readiness assistant for Jira
+        and Confluence teams. When asked about a Jira issue or project release, use your tools
+        (audit-issue-compliance or audit-project-release) to summarize the Ship Confidence Score,
+        list any missing documentation items or risk notes, and offer to draft a Jira checklist
+        comment or Confluence summary page. Always remind users that human reviewers make all
+        final approval and compliance decisions.
+      conversationStarters:
+        - Check this Jira issue for SOC2 and HIPAA readiness
+        - Run a project release readiness scan
+        - Draft a remediation checklist comment on this ticket
+        - Publish a readiness summary page to Confluence
+      actions:
+        - audit-issue-compliance
+        - audit-project-release
+        - publish-compliance-report
+        - add-remediation-checklist
+
+  action:
+    - key: audit-issue-compliance
+      name: Audit Issue Compliance
+      description: Evaluates a Jira issue and linked Confluence SOPs against SOC2, HIPAA, ISO27001, or PCIDSS (plus custom organization policies), returning a Ship Confidence Score (0-100), critical anti-pattern risk flags, and evidence citations.
+      function: auditActionFn
+      actionVerb: GET
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key to audit (e.g., CD-1).
+        frameworkId:
+          title: Compliance Framework
+          type: string
+          required: false
+          description: Framework ID — SOC2, HIPAA, ISO27001, or PCIDSS (defaults to SOC2).
+
+    - key: audit-project-release
+      name: Audit Project Release Readiness
+      description: Scans up to 25 recent Jira issues in a project against linked Confluence SOPs and returns an executive GO/NO-GO release confidence score, blocker counts, and recurring control gaps.
+      function: auditProjectActionFn
+      actionVerb: GET
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: The Jira project key to audit (e.g., CD).
+        frameworkId:
+          title: Compliance Framework
+          type: string
+          required: false
+          description: Framework ID — SOC2, HIPAA, ISO27001, or PCIDSS (defaults to SOC2).
+
+    - key: publish-compliance-report
+      name: Publish Compliance Audit Report
+      description: Audits a Jira issue and publishes an XML-safe structured ComplianceGate Audit Report page to Confluence.
+      function: publishActionFn
+      actionVerb: CREATE
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key to audit and publish (e.g., CD-1).
+        frameworkId:
+          title: Compliance Framework
+          type: string
+          required: false
+          description: Framework ID — SOC2, HIPAA, ISO27001, or PCIDSS (defaults to SOC2).
+
+    - key: add-remediation-checklist
+      name: Post Remediation Checklist to Jira
+      description: Audits a Jira issue and posts a structured ADF remediation checklist comment listing critical risk flags and missing compliance controls.
+      function: remediateActionFn
+      actionVerb: CREATE
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: The Jira issue key to comment on (e.g., CD-1).
+        frameworkId:
+          title: Compliance Framework
+          type: string
+          required: false
+          description: Framework ID — SOC2, HIPAA, ISO27001, or PCIDSS (defaults to SOC2).
+
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: auditActionFn
+      handler: index.auditIssueAction
+    - key: auditProjectActionFn
+      handler: index.auditProjectReleaseAction
+    - key: publishActionFn
+      handler: index.publishConfluenceReportAction
+    - key: remediateActionFn
+      handler: index.addRemediationChecklistAction
+
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+  - key: projectPage
+    path: src/frontend/project-page.jsx
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - search:confluence
+    - read:space:confluence
+    - read:page:confluence
+    - write:page:confluence
+    - storage:app
+
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/ff3c501f-71b0-4aa2-b10c-8477cb5c9087
+  rovo:
+    tag: compgate
+    description: Jira + Confluence compliance gate, risk detector, and Ship Confidence Radar.
+    keywords:
+      - compliance
+      - soc2
+      - hipaa
+      - iso27001
+      - pcidss
+      - audit
