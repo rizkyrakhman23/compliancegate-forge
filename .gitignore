@@ -6,3 +6,8 @@ node_modules/
 Thumbs.db
 dist/
 build/
+*.mp4
+
+# Local planning notes (never publish)
+ANALISIS_JUARA_CODEGEIST.md
+SUBMISSION_V3.md

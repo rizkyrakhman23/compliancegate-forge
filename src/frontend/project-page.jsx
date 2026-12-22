@@ -21,7 +21,8 @@ import ForgeReconciler, {
   Tag,
   TagGroup,
   Text,
-  Textfield
+  Textfield,
+  Toggle
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
@@ -32,27 +33,42 @@ const FRAMEWORK_OPTIONS = [
   { label: 'PCI-DSS 4.0 (Payments & Banking)', value: 'PCIDSS' }
 ];
 
+// Lozenge colour per issue verdict (engine v3).
 const VERDICT_APPEARANCE = {
   READY_TO_SHIP: 'success',
-  CONDITIONAL_REVIEW: 'moved',
+  NEEDS_EVIDENCE: 'moved',
+  UNKNOWN: 'default',
+  STALE_APPROVAL: 'removed',
   BLOCKED_MISSING_EVIDENCE: 'removed',
   BLOCKED_CRITICAL_RISK: 'removed'
 };
+
+// Sentinel value for "no fix version selected" (scan recently updated issues instead).
+const RECENT_SCOPE = { label: 'Recently updated issues (no release selected)', value: '' };
 
 const RELEASE_APPEARANCE = {
   GO_TO_SHIP: 'success',
   CONDITIONAL_GO: 'warning',
   NO_GO: 'error',
+  UNVERIFIED: 'information',
   NO_ISSUES: 'information'
 };
 
 const ProjectRadarApp = () => {
   const [frameworkId, setFrameworkId] = useState('SOC2');
+  const [fixVersion, setFixVersion] = useState('');
+  const [versionOptions, setVersionOptions] = useState([RECENT_SCOPE]);
   const [radar, setRadar] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(null);
   const [notice, setNotice] = useState(null);
   const [error, setError] = useState(null);
+
+  // Auditor sample pack state
+  const [seed, setSeed] = useState('');
+  const [sampleSize, setSampleSize] = useState('25');
+  const [completedOnly, setCompletedOnly] = useState(true);
+  const [sample, setSample] = useState(null);
 
   // Custom Policy state (Forge KVS)
   const [customControls, setCustomControls] = useState([]);
@@ -60,12 +76,12 @@ const ProjectRadarApp = () => {
   const [ctrlTitle, setCtrlTitle] = useState('');
   const [ctrlKeywords, setCtrlKeywords] = useState('');
 
-  const loadRadar = async (fw) => {
+  const loadRadar = async (fw, fv = fixVersion) => {
     setLoading(true);
     setError(null);
     try {
       const [radarData, policies] = await Promise.all([
-        invoke('evaluateProjectRelease', { frameworkId: fw }),
+        invoke('evaluateProjectRelease', { frameworkId: fw, fixVersion: fv || null }),
         invoke('getCustomControls')
       ]);
       setRadar(radarData);
@@ -77,22 +93,82 @@ const ProjectRadarApp = () => {
     }
   };
 
+  // Load the project's fix versions once, so a whole release can be audited.
   useEffect(() => {
-    loadRadar(frameworkId);
-  }, [frameworkId]);
+    invoke('getProjectVersions')
+      .then((versions) => {
+        const opts = (versions || []).map((v) => ({
+          label: `${v.name}${v.released ? ` (released ${v.releaseDate || ''})` : ' (unreleased)'}`,
+          value: v.id
+        }));
+        setVersionOptions([RECENT_SCOPE, ...opts]);
+      })
+      .catch(() => setVersionOptions([RECENT_SCOPE]));
+  }, []);
+
+  useEffect(() => {
+    loadRadar(frameworkId, fixVersion);
+  }, [frameworkId, fixVersion]);
 
   const handleExportDossier = async () => {
     setBusy('dossier');
     setError(null);
     setNotice(null);
     try {
-      const res = await invoke('publishProjectDossier', { frameworkId });
+      const res = await invoke('publishProjectDossier', { frameworkId, fixVersion: fixVersion || null });
       setNotice({
         title: 'Executive Release Dossier Published',
         body: `Created Confluence page "${res.page.title}" in space ${res.page.spaceKey} (ID: ${res.page.pageId}).`
       });
     } catch (err) {
       setError(err?.message || 'Failed to publish release dossier.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // Draws the reproducible audit sample for the selected scope.
+  const handleDrawSample = async () => {
+    setBusy('sample');
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await invoke('buildSamplePack', {
+        frameworkId,
+        fixVersion: fixVersion || null,
+        seed,
+        sampleSize,
+        completedOnly
+      });
+      setSample(res);
+      if (!seed) setSeed(res.seed); // show the default seed so it can be recorded
+    } catch (err) {
+      setError(err?.message || 'Failed to draw the audit sample.');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // Publishes population + sample + evidence as one Confluence page for the auditor.
+  const handlePublishSample = async () => {
+    setBusy('publishSample');
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await invoke('publishSamplePack', {
+        frameworkId,
+        fixVersion: fixVersion || null,
+        seed,
+        sampleSize,
+        completedOnly
+      });
+      setSample(res.sample);
+      setNotice({
+        title: 'Audit sample pack published to Confluence',
+        body: `Created "${res.page.title}" in space ${res.page.spaceKey} (ID: ${res.page.pageId}).`
+      });
+    } catch (err) {
+      setError(err?.message || 'Failed to publish the audit sample pack.');
     } finally {
       setBusy(null);
     }
@@ -132,7 +208,7 @@ const ProjectRadarApp = () => {
       setCtrlKeywords('');
       setNotice({
         title: 'Custom Policy Saved to Forge KVS',
-        body: 'Now enforced across Jira Issue Panel, Release Radar, Rovo Agent, and Atlassian MCP.'
+        body: 'Now checked against linked Confluence documentation in the Issue Panel, Release Radar, Rovo Agent and MCP tools.'
       });
       await loadRadar(frameworkId);
     } catch (err) {
@@ -159,8 +235,10 @@ const ProjectRadarApp = () => {
   const chartData = radar
     ? [
         { type: 'Ready to Ship', label: 'Ready to Ship', value: radar.counts.READY_TO_SHIP || 0 },
-        { type: 'Conditional Review', label: 'Conditional Review', value: radar.counts.CONDITIONAL_REVIEW || 0 },
-        { type: 'Blocked (Evidence)', label: 'Blocked (Evidence)', value: radar.counts.BLOCKED_MISSING_EVIDENCE || 0 },
+        { type: 'Needs Evidence', label: 'Needs Evidence', value: radar.counts.NEEDS_EVIDENCE || 0 },
+        { type: 'Stale Approval', label: 'Stale Approval', value: radar.counts.STALE_APPROVAL || 0 },
+        { type: 'Unknown', label: 'Unknown (unreadable)', value: radar.counts.UNKNOWN || 0 },
+        { type: 'Blocked (SoD/Timing)', label: 'Blocked (SoD/Timing)', value: radar.counts.BLOCKED_MISSING_EVIDENCE || 0 },
         { type: 'Critical Risk', label: 'Critical Risk', value: radar.counts.BLOCKED_CRITICAL_RISK || 0 }
       ].filter((d) => d.value > 0)
     : [];
@@ -169,10 +247,10 @@ const ProjectRadarApp = () => {
     cells: [
       { key: 'key', content: 'Issue' },
       { key: 'summary', content: 'Summary' },
-      { key: 'score', content: 'Ship Confidence' },
+      { key: 'score', content: 'Evidence' },
       { key: 'verdict', content: 'Verdict' },
-      { key: 'risks', content: 'Risk Flags' },
-      { key: 'gaps', content: 'Missing Controls' }
+      { key: 'reason', content: 'Why' },
+      { key: 'risks', content: 'Risks' }
     ]
   };
 
@@ -180,11 +258,40 @@ const ProjectRadarApp = () => {
     key: item.issueKey,
     cells: [
       { key: 'key', content: <Text>{item.issueKey}</Text> },
-      { key: 'summary', content: <Text>{item.summary.slice(0, 65)}</Text> },
+      { key: 'summary', content: <Text>{item.summary.slice(0, 50)}</Text> },
       { key: 'score', content: <Lozenge appearance={item.score >= 80 ? 'success' : item.score >= 50 ? 'moved' : 'removed'}>{item.score}/100</Lozenge> },
       { key: 'verdict', content: <Lozenge appearance={VERDICT_APPEARANCE[item.verdict] || 'default'}>{item.verdict.replaceAll('_', ' ')}</Lozenge> },
-      { key: 'risks', content: <Lozenge appearance={item.riskCount > 0 ? 'removed' : 'success'}>{item.riskCount}</Lozenge> },
-      { key: 'gaps', content: <Text>{item.gapCount}</Text> }
+      { key: 'reason', content: <Text>{String(item.verdictReason || '').slice(0, 110)}</Text> },
+      { key: 'risks', content: <Lozenge appearance={item.riskCount > 0 ? 'removed' : 'success'}>{item.riskCount}</Lozenge> }
+    ]
+  }));
+
+  const sampleHead = {
+    cells: [
+      { key: 'pos', content: '#' },
+      { key: 'key', content: 'Issue' },
+      { key: 'rank', content: 'Rank' },
+      { key: 'approval', content: 'Independent approval' },
+      { key: 'done', content: 'Completed' },
+      { key: 'result', content: 'Result' },
+      { key: 'reason', content: 'Reason' }
+    ]
+  };
+
+  // Rows must keep the engine's order (ascending SHA-256 rank). The row keys include the
+  // sample's identity (seed + generation time): when a new seed reuses the same issue keys,
+  // UI Kit would otherwise recycle the old rows and could show them in the previous order.
+  const sampleId = sample ? `${sample.seed}@${sample.generatedAt}` : '';
+  const sampleRows = (sample?.items || []).map((i, idx) => ({
+    key: `${sampleId}#${idx}:${i.issueKey}`,
+    cells: [
+      { key: 'pos', content: <Text>{idx + 1}</Text> },
+      { key: 'key', content: <Text>{i.issueKey}</Text> },
+      { key: 'rank', content: <Text>{i.rank.slice(0, 10)}</Text> },
+      { key: 'approval', content: <Text>{i.approval ? `${i.approval.by}, ${i.approval.at.slice(0, 16).replace('T', ' ')} UTC` : 'none'}</Text> },
+      { key: 'done', content: <Text>{i.completedAt ? `${i.completedAt.slice(0, 16).replace('T', ' ')} UTC` : 'not completed'}</Text> },
+      { key: 'result', content: <Lozenge appearance={i.exception ? 'removed' : 'success'}>{i.exception ? 'EXCEPTION' : 'OK'}</Lozenge> },
+      { key: 'reason', content: <Text>{String(i.verdictReason || '').slice(0, 110)}</Text> }
     ]
   }));
 
@@ -194,7 +301,7 @@ const ProjectRadarApp = () => {
         <Stack space="space.050">
           <Heading as="h2">ComplianceGate — Release Readiness Radar</Heading>
           <Text>
-            Cross-product regulatory release gate scanning Jira issues, Confluence SOPs, and custom KVS policies.
+            Release gate that checks who approved each change and when, from Jira's own history. Claims typed into tickets never count as evidence.
           </Text>
         </Stack>
         <ButtonGroup label="Radar controls">
@@ -210,12 +317,24 @@ const ProjectRadarApp = () => {
         </ButtonGroup>
       </Inline>
 
-      <Select
-        label="Active Regulatory Framework"
-        options={FRAMEWORK_OPTIONS}
-        value={FRAMEWORK_OPTIONS.find((o) => o.value === frameworkId)}
-        onChange={(opt) => setFrameworkId(opt.value)}
-      />
+      <Stack space="space.100">
+        <Box>
+          <Select
+            label="Release scope (fix version)"
+            options={versionOptions}
+            value={versionOptions.find((o) => o.value === fixVersion) || RECENT_SCOPE}
+            onChange={(opt) => setFixVersion(opt ? opt.value : '')}
+          />
+        </Box>
+        <Box>
+          <Select
+            label="Active Regulatory Framework"
+            options={FRAMEWORK_OPTIONS}
+            value={FRAMEWORK_OPTIONS.find((o) => o.value === frameworkId)}
+            onChange={(opt) => setFrameworkId(opt.value)}
+          />
+        </Box>
+      </Stack>
 
       {error && (
         <SectionMessage appearance="error" title="Error">
@@ -232,6 +351,7 @@ const ProjectRadarApp = () => {
       <Tabs id="compliancegate-radar-tabs">
         <TabList>
           <Tab>Release Radar</Tab>
+          <Tab>Auditor Sample</Tab>
           <Tab>Custom Policy Rules ({customControls.length})</Tab>
           <Tab>Rovo Agent &amp; MCP Tools</Tab>
         </TabList>
@@ -241,18 +361,33 @@ const ProjectRadarApp = () => {
             {loading ? (
               <Inline space="space.100" alignBlock="center">
                 <Spinner size="medium" />
-                <Text>Auditing project issues against Confluence SOPs...</Text>
+                <Text>Reading approvals and status history for every issue in scope...</Text>
               </Inline>
             ) : (
               radar && (
                 <Stack space="space.200">
                   <SectionMessage
                     appearance={RELEASE_APPEARANCE[radar.releaseVerdict] || 'information'}
-                    title={`Release Decision: ${radar.releaseVerdict.replaceAll('_', ' ')} — Avg Ship Confidence: ${radar.averageScore}/100`}
+                    title={`Release decision: ${radar.releaseVerdict.replaceAll('_', ' ')}${radar.fixVersion ? ` — ${radar.fixVersion}` : ''}`}
                   >
-                    <Text>
-                      Scanned {radar.totalIssues} issue(s) in {radar.projectKey} against {radar.frameworkName} | Confluence SOPs linked: {radar.confluenceSopsFound} | Custom org rules active: {radar.customControlCount}.
-                    </Text>
+                    <Stack space="space.050">
+                      <Text>
+                        Coverage: audited {radar.coverage.audited} of {radar.coverage.matched} issue(s){' '}
+                        {radar.fixVersion ? `in fix version ${radar.fixVersion}` : `recently updated in ${radar.projectKey}`}
+                        {radar.coverage.truncated ? ' — TRUNCATED, release is larger than the scan limit' : ''}.
+                      </Text>
+                      <Text>
+                        Ready {radar.counts.READY_TO_SHIP || 0} | Needs evidence {radar.counts.NEEDS_EVIDENCE || 0} | Stale{' '}
+                        {radar.counts.STALE_APPROVAL || 0} | Unknown {radar.counts.UNKNOWN || 0} | Blocked{' '}
+                        {(radar.counts.BLOCKED_MISSING_EVIDENCE || 0) + (radar.counts.BLOCKED_CRITICAL_RISK || 0)} | Avg evidence{' '}
+                        {radar.averageScore}/100
+                      </Text>
+                      <Text>
+                        {radar.frameworkName} | Policy pages readable: {radar.confluenceSopsFound}
+                        {radar.confluenceReadable ? '' : ' (Confluence not readable for you)'} | Custom rules: {radar.customControlCount} |{' '}
+                        {radar.apiCalls} API calls | Release fingerprint {String(radar.releaseFingerprint).slice(0, 12)}…
+                      </Text>
+                    </Stack>
                   </SectionMessage>
 
                   <ProgressBar
@@ -268,7 +403,7 @@ const ProjectRadarApp = () => {
                       labelAccessor="label"
                       valueAccessor="value"
                       title="Issue Compliance Distribution"
-                      subtitle={`${radar.totalIssues} issue(s) evaluated under ${radar.framework}`}
+                      subtitle={`${radar.totalIssues} issue(s) audited under ${radar.framework}`}
                       height={260}
                       showMarkLabels
                     />
@@ -277,7 +412,7 @@ const ProjectRadarApp = () => {
                   {radar.topGaps && radar.topGaps.length > 0 && (
                     <Box padding="space.150" backgroundColor="color.background.neutral.subtle">
                       <Stack space="space.100">
-                        <Heading as="h4">Top Recurring Control Gaps</Heading>
+                        <Heading as="h4">Most common evidence gaps</Heading>
                         <TagGroup>
                           {radar.topGaps.map((g, i) => (
                             <Tag key={`gap-${i}`} text={`${g.control} (${g.affectedIssues})`} color="redLight" />
@@ -292,7 +427,7 @@ const ProjectRadarApp = () => {
                     head={tableHead}
                     rows={tableRows}
                     rowsPerPage={10}
-                    emptyView={<Text>No issues found in this project yet. Create a Jira issue to begin auditing.</Text>}
+                    emptyView={<Text>No issues in this scope. Pick another fix version or create a Jira issue.</Text>}
                   />
                 </Stack>
               )
@@ -303,9 +438,73 @@ const ProjectRadarApp = () => {
         <TabPanel>
           <Box paddingBlockStart="space.200">
             <Stack space="space.200">
+              <SectionMessage appearance="information" title="Audit sample pack: the population and a sample your auditor can re-draw">
+                <Text>
+                  Auditors test change management on a sample of the changes in scope. ComplianceGate lists the population
+                  (the selected fix version), ranks every issue by SHA-256 of "seed:issue key" and takes the lowest n. Anyone
+                  with the seed and the population list gets the same sample, so nobody can pick only the clean tickets.
+                </Text>
+              </SectionMessage>
+
+              <Box padding="space.150" backgroundColor="color.background.neutral.subtle">
+                <Stack space="space.150">
+                  <Stack space="space.050">
+                    <Label labelFor="sample-seed">Seed (leave empty for project-version-date)</Label>
+                    <Textfield id="sample-seed" value={seed} onChange={(e) => setSeed(e.target.value)} placeholder="e.g. FY2026-Q4-auditor" />
+                  </Stack>
+                  <Stack space="space.050">
+                    <Label labelFor="sample-size">Sample size (default 25, max 200)</Label>
+                    <Textfield id="sample-size" value={sampleSize} onChange={(e) => setSampleSize(e.target.value)} />
+                  </Stack>
+                  <Inline space="space.100" alignBlock="center">
+                    <Toggle id="sample-completed" isChecked={completedOnly} onChange={() => setCompletedOnly(!completedOnly)} />
+                    <Label labelFor="sample-completed">Population = completed changes only (recommended)</Label>
+                  </Inline>
+                  <ButtonGroup label="Sample actions">
+                    <Button appearance="primary" onClick={handleDrawSample} isDisabled={Boolean(busy)}>
+                      {busy === 'sample' ? 'Drawing...' : 'Draw sample'}
+                    </Button>
+                    <Button onClick={handlePublishSample} isDisabled={Boolean(busy)}>
+                      {busy === 'publishSample' ? 'Publishing...' : 'Publish sample pack to Confluence'}
+                    </Button>
+                  </ButtonGroup>
+                </Stack>
+              </Box>
+
+              {sample && (
+                <Stack space="space.150">
+                  <SectionMessage appearance={sample.populationSize === 0 ? 'information' : sample.exceptions > 0 ? 'error' : 'success'} title={sample.conclusion}>
+                    <Stack space="space.050">
+                      <Text>
+                        Scope: {sample.scope} | Population: {sample.populationSize} change(s)
+                        {sample.completedOnly ? ' that reached Done' : ''} | Sample: {sample.sampleSize} | Exceptions: {sample.exceptions}
+                      </Text>
+                      <Text>
+                        Seed: {sample.seed} | Population fingerprint: {String(sample.populationFingerprint).slice(0, 16)}… | {sample.apiCalls} API calls
+                      </Text>
+                      <Text>Method: {sample.method}</Text>
+                    </Stack>
+                  </SectionMessage>
+                  {/* key forces a fresh table for every new draw, so no row from the previous sample is reused */}
+                  <DynamicTable
+                    key={sampleId}
+                    head={sampleHead}
+                    rows={sampleRows}
+                    rowsPerPage={25}
+                    emptyView={<Text>No changes in the population.</Text>}
+                  />
+                </Stack>
+              )}
+            </Stack>
+          </Box>
+        </TabPanel>
+
+        <TabPanel>
+          <Box paddingBlockStart="space.200">
+            <Stack space="space.200">
               <SectionMessage appearance="information" title="Organization-Specific Policy Rules (Stored in Forge KVS)">
                 <Text>
-                  Add custom compliance controls tailored to your industry (e.g., OJK, FDA 21 CFR Part 11, GDPR DPO sign-off). Rules saved here automatically evaluate across the Jira Issue Panel, Release Radar, Rovo Agent, and Atlassian MCP tools.
+                  Add documentation controls for your industry (e.g., OJK, FDA 21 CFR Part 11, GDPR DPO sign-off). A rule passes only when a Confluence page that names the Jira issue key documents it; the same words typed into the ticket count as a claim, not evidence. Rules apply in the Issue Panel, Release Radar, Rovo Agent and MCP tools.
                 </Text>
               </SectionMessage>
 
@@ -331,7 +530,7 @@ const ProjectRadarApp = () => {
                     />
                   </Stack>
                   <Stack space="space.050">
-                    <Label labelFor="ctrl-keywords">Required Evidence Keywords (comma-separated)</Label>
+                    <Label labelFor="ctrl-keywords">Terms the Confluence change record must contain (comma-separated)</Label>
                     <Textfield
                       id="ctrl-keywords"
                       value={ctrlKeywords}
@@ -382,16 +581,17 @@ const ProjectRadarApp = () => {
             <Stack space="space.150">
               <SectionMessage appearance="information" title="Atlassian MCP (rovo:mcp) & Rovo Agent Ready">
                 <Text>
-                  ComplianceGate exposes 4 deterministic compliance tools via Atlassian hosted MCP (tag: compgate) and powers the built-in ComplianceGate Auditor Rovo Agent.
+                  ComplianceGate exposes 5 deterministic tools via Atlassian hosted MCP (tag: compgate) and powers the ComplianceGate Rovo agent. Every tool runs as the person asking, so it only sees what they are allowed to see.
                 </Text>
               </SectionMessage>
               <Box padding="space.150" backgroundColor="color.background.neutral.subtle">
                 <Stack space="space.100">
                   <Heading as="h4">Registered MCP Tools (rovo:mcp)</Heading>
-                  <Text>1. audit-issue-compliance — Deep single-issue audit with anti-pattern detection &amp; Confluence SOP citations.</Text>
-                  <Text>2. audit-project-release — Scans up to 25 project issues and outputs executive GO / NO-GO release confidence.</Text>
-                  <Text>3. publish-compliance-report — Publishes an XML-safe immutable audit report page directly to Confluence.</Text>
-                  <Text>4. add-remediation-checklist — Writes an actionable ADF remediation checklist comment directly onto Jira.</Text>
+                  <Text>1. audit-issue-compliance — Checks independent approval, approval-before-Done and stale approvals from the issue history.</Text>
+                  <Text>2. audit-project-release — Audits a whole fix version (paginated, up to 200 issues, with coverage) and returns GO / NO-GO.</Text>
+                  <Text>3. publish-compliance-report — Publishes the audit, with its SHA-256 evidence fingerprint, as a Confluence page.</Text>
+                  <Text>4. add-remediation-checklist — Posts a remediation checklist comment on the Jira issue (ignored by later audits).</Text>
+                  <Text>5. build-audit-sample — Returns the release population and a reproducible audit sample (seed + SHA-256) with evidence per change.</Text>
                 </Stack>
               </Box>
             </Stack>

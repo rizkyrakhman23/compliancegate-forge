@@ -5,7 +5,8 @@
   "license": "MIT",
   "private": true,
   "scripts": {
-    "lint": "eslint src/**/*"
+    "lint": "eslint src/**/*",
+    "test": "node --experimental-test-module-mocks --test test/"
   },
   "devDependencies": {
     "eslint": "^8.56.0",

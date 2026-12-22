@@ -1,70 +1,92 @@
-# ComplianceGate — Cross-Product Regulatory Release Readiness & Ship Confidence Engine
+# ComplianceGate — proof before production
 
 > Built for **Codegeist 2026: Build with context. Ship with confidence.**
-> **Runs 100% on Atlassian Forge** (`nodejs24.x` • Jira + Confluence + Forge KVS + Rovo Agent + Atlassian MCP `rovo:mcp` + `SKILL.md`) — zero external API keys or third-party servers required.
+> Runs entirely on Atlassian Forge (`nodejs24.x`): Jira issue panel + project page, Confluence, Forge KVS, a Rovo agent and Atlassian MCP (`rovo:mcp`). No external servers, no API keys, no data leaves Atlassian.
 
 ---
 
-## What ComplianceGate Solves
+## The problem
 
-In regulated industries (**Fintech, Healthcare/MedTech, Banking, and Enterprise SaaS**), engineering changes tracked in **Jira** frequently drift out of sync with Standard Operating Procedures (SOPs) and governance policies maintained in **Confluence**. Teams discover missing evidence—or dangerous shortcuts like skipped peer reviews and disabled encryption—only when an external auditor flags a violation.
+In a SOC 2, ISO 27001 or PCI DSS audit, the change-management question is always the same:
+*for each change that went to production, show me who approved it, that the approver was not the person who made the change, and that the approval happened before the change shipped.*
 
-**ComplianceGate** connects Jira execution context with Confluence policy context directly inside Atlassian Cloud to compute a deterministic **Ship Confidence Score (0–100)** before any change ships.
+Teams answer it by hand, ticket by ticket, from Jira history and screenshots. Most "compliance" tools on Jira make this worse: they score a ticket by the words in it, so a ticket that says *"RBAC, encryption, audit log, peer review"* looks compliant even though nobody reviewed anything.
 
----
+ComplianceGate 1.x had the same flaw. On 22 Dec 2026 we probed our own engine and found that:
 
-## Key Capabilities
+| Probe (v2 engine) | v2 result | v3 result |
+|---|---|---|
+| Ticket that only lists compliance keywords | 100, READY TO SHIP | NEEDS EVIDENCE (claims marked CLAIMED, 0 points) |
+| Plain ticket, then ComplianceGate's own checklist posted as a comment | 0 → **100**, READY TO SHIP | unchanged (the app ignores its own output) |
+| "We did not have time this sprint for any encryption, rbac…" | 88, READY TO SHIP | not credited (negation in the clause) |
+| Assignee comments "Approved" on their own change | not checked | BLOCKED (segregation of duties) |
 
-1. **Cross-Product Jira + Confluence Context Engine (`src/compliance/engine.js`)**
-   - Built-in control matrices for **SOC 2 Type II**, **HIPAA Security Rule**, **ISO/IEC 27001:2022**, and **PCI-DSS 4.0**.
-   - Strongly consistent Confluence SOP scanning via Confluence REST API v2 (`/wiki/api/v2/pages`).
-   - Source-attributed **Evidence Citations** pointing to exact verified keywords across Jira Summary, Description, Comments, Labels, and linked Confluence SOPs.
+v3 is a rewrite of the engine around one rule: **claims are not evidence.**
 
-2. **Negation-Aware Anti-Pattern Risk Detector**
-   - Understands negation (e.g., *"no encryption"*, *"without audit log"*, *"skipped peer review"* do **not** earn positive compliance points).
-   - Flags critical release anti-patterns (`RISK-BYPASS-REVIEW`, `RISK-PLAINTEXT-DATA`, `RISK-DISABLED-CONTROL`, `RISK-UNRESOLVED-TODO`) with automatic score penalties and a `BLOCKED_CRITICAL_RISK` verdict.
+## How v3 decides
 
-3. **Jira Issue Panel (`ComplianceGate`)**
-   - Instant **Ship Confidence Score**, visual `ProgressBar`, and **Forge KVS Historical Score Delta** (`+37 vs prev`).
-   - **1-Click Seed Sample SOP** — creates a realistic enterprise compliance SOP in Confluence so judges can verify cross-product context on a brand-new site in 5 seconds.
-   - **1-Click Post Checklist to Jira** — posts a structured Atlassian Document Format (ADF) remediation comment listing missing controls and risk flags.
-   - **1-Click Publish Audit to Confluence** — generates an XML-escaped, auditor-ready compliance report page in Confluence.
+**Change evidence: read only from Jira's own records** (comment authors, timestamps, the changelog, assignee, reporter, fix versions). Mapped to SOC 2 CC8.1, ISO/IEC 27001 A.8.32, PCI DSS 6.5:
 
-4. **Jira Project Page (`ComplianceGate Radar`)**
-   - Scans up to 25 project issues simultaneously to produce an executive **GO TO SHIP / CONDITIONAL GO / NO GO** release decision.
-   - Interactive UI Kit **`DonutChart`**, **`DynamicTable`**, recurring control gap analytics, and **1-Click Export Release Dossier to Confluence**.
-   - **Custom Organization Policy Rules (Forge KVS)** — add custom industry rules (e.g., FDA 21 CFR Part 11, GDPR DPO sign-off, OJK) enforced across Jira, Rovo, and MCP.
+| Control | VERIFIED when | Otherwise |
+|---|---|---|
+| CHG-1 Independent approval | A human who is neither the assignee nor the reporter comments "Approved"/"LGTM", or moves the issue to an approval status | `FAIL` on self-approval or completion without approval, `MISSING` while still open |
+| CHG-2 Approved before completion | The approval timestamp is earlier than the changelog transition into a Done-category status, and not later than the fix version's release date | `FAIL` (retroactive approval), `PENDING` while open |
+| CHG-3 Approval still matches the change | No summary, description or fix-version edit after the last approval | `STALE`: re-approval required |
 
-5. **Rovo Agent (`rovo:agent`) + Atlassian Hosted MCP (`rovo:mcp`) + [`SKILL.md`](./SKILL.md)**
-   - Exposes 4 tools to both **ComplianceGate Assistant** (Rovo Agent) and external MCP clients (Claude, Cursor, VS Code, Antigravity):
-     - `audit-issue-compliance`
-     - `audit-project-release`
-     - `publish-compliance-report`
-     - `add-remediation-checklist`
+Requests such as "can you approve?", quoted text, comments by apps and later "revoked" comments do not count as approvals.
 
----
+**Technical controls** (encryption, access control, logging, testing; four per framework, plus your own custom rules in Forge KVS) are `DOCUMENTED` only when a Confluence page that names the issue key says so, with the page version cited. The same words typed into the ticket show as `CLAIMED` and earn nothing.
 
-## Quick Judge Evaluation Guide (Zero Configuration Needed)
+**Verdicts:** `READY_TO_SHIP`, `NEEDS_EVIDENCE`, `STALE_APPROVAL`, `UNKNOWN` (a source could not be read, so no guess), `BLOCKED_MISSING_EVIDENCE`, `BLOCKED_CRITICAL_RISK` (ticket text admits a skipped review, disabled control or plaintext secret). Every audit carries the reason in one sentence and a SHA-256 fingerprint of the evidence it used.
 
-1. Install **ComplianceGate** onto your test site (install into **both Jira and Confluence** when prompted so cross-product SOP scanning and report publishing work seamlessly).
-2. Open any Jira project (or create one) and create two test issues:
-   - **Compliant issue:** Summary `"Enable OAuth RBAC and AES encryption with audit log"`, Description `"Added peer review approval, staging test, and rollback plan with KMS TLS encryption."`
-   - **Risky hotfix issue:** Summary `"Urgent payment hotfix"`, Description `"Skipped peer review, disabled encryption, and used plaintext password temporarily."`
-3. Open the first issue and click the **ComplianceGate** issue panel icon:
-   - Switch between **SOC 2**, **HIPAA**, **ISO 27001**, and **PCI-DSS 4.0**.
-   - Click **Seed Sample SOP** to create a sample SOP in Confluence and watch `Confluence SOPs scanned` jump to `1` with a `+delta vs prev` KVS badge!
-   - Click **Publish Audit to Confluence** and **Post Checklist to Jira**.
-4. Open the second issue's **ComplianceGate** panel to see the **Negation & Anti-Pattern Detector** block the release (`BLOCKED CRITICAL RISK`, Score `0/100`).
-5. Click **ComplianceGate Radar** in the Jira project left sidebar to view the **`DonutChart`**, project-wide **`DynamicTable`**, add a **Custom Policy Rule (Forge KVS)**, and click **Export Release Dossier to Confluence**.
-6. Optionally open **Rovo Chat** and select **ComplianceGate Assistant** (or connect an external MCP client using [`SKILL.md`](./SKILL.md)) and ask: *"Check issue KEY-1 for HIPAA readiness."*
+**Release decision:** the Radar audits a whole **fix version** (paginated with `nextPageToken`, up to 200 issues) and reports coverage ("audited 60 of 60"). Any blocked or stale issue makes the release `NO_GO`; unreadable evidence makes it `UNVERIFIED`; it is `GO_TO_SHIP` only when every issue is ready.
 
----
+**Change timeline:** the issue panel shows every event the verdict rests on, in order: status moves, edits, approvals, with self-approvals, approvals after Done and edits after approval flagged in red. It is the History tab an auditor would otherwise read by hand.
 
-## Local Development & Verification
+**Workflow gate (prevention, not just detection):** add the `ComplianceGate: independent approval required` validator to a transition such as *Done*. Jira then refuses the transition, with the reason, unless someone other than the assignee and reporter approved the change, the approval is not stale, and the ticket states no critical risk. If the evidence cannot be read, the gate stays closed.
+
+**Auditor sample pack:** for the audit itself, the Radar's *Auditor Sample* tab lists the **population** (every completed change in the fix version, with a SHA-256 fingerprint of the key list) and draws a **reproducible sample**: each issue is ranked by `SHA-256("<seed>:<issueKey>")` and the lowest *n* are taken (default 25). Anyone with the seed and the population list can re-draw the same sample in a spreadsheet, so nobody can hand-pick the clean tickets. Each sampled change shows its independent approver, approval and completion times, and whether it is an exception and why. One click publishes the whole pack to Confluence for the auditor.
+
+**Permissions:** every request a person triggers (panel, Radar, sample, Rovo, MCP) runs with `api.asUser()`. ComplianceGate sees only what that person can see, and a restricted page or issue becomes `UNKNOWN`, not a pass. The one exception is the workflow validator: Jira runs it during the transition, so it reads that single issue (fields, changelog, comments) with `api.asApp()`, writes nothing, and only returns allow or block.
+
+## Where to find it
+
+1. **Jira issue panel `ComplianceGate`**: verdict and reason, change timeline, change evidence with who/when, technical controls (documented vs claimed), risk statements, score history from Forge KVS, *Publish Audit to Confluence*, *Post Checklist to Jira*.
+2. **Jira project page `ComplianceGate Radar`**: pick a fix version, get GO / NO-GO with coverage, a donut of verdicts, a per-issue table with reasons, *Export Release Dossier to Confluence*; the *Auditor Sample* tab (population, seed, sample, exceptions, *Publish sample pack to Confluence*); custom policy rules.
+3. **Workflow validator** `ComplianceGate: independent approval required` (Project settings → Workflows → Done transition → Rules → Add validator).
+4. **Rovo agent `ComplianceGate Assistant` + Atlassian MCP** (tag `compgate`, see [`SKILL.md`](./SKILL.md)): `audit-issue-compliance`, `audit-project-release` (accepts `fixVersion`), `build-audit-sample`, `publish-compliance-report`, `add-remediation-checklist`.
+
+## Try it in five minutes (judges)
+
+You need two users on the site (any second account works as the reviewer).
+
+1. Install ComplianceGate into Jira and Confluence. In a Jira project create a fix version `2.4` and three issues in it, all assigned to you:
+   - **A** `Rotate payment gateway credentials`, description `RBAC, AES-256 encryption, audit log, peer review done`.
+   - **B** `Update card tokenization timeout`.
+   - **C** `Hotfix: refund endpoint`, description `Skipped peer review, will add tests later`.
+2. Open **A** → the panel says `NEEDS EVIDENCE`: the description is listed as claims, no approval yet. Click *Post Checklist to Jira*, then *Re-scan*: the verdict does not move.
+3. On **B**, comment `Approved` yourself → `BLOCKED MISSING EVIDENCE` (self-approval). Sign in as the second user and comment `Approved`, then move **B** to Done as yourself → `READY TO SHIP`.
+4. Edit **B**'s description → `STALE APPROVAL`, with who edited it and when.
+5. **C** → `BLOCKED CRITICAL RISK`.
+6. Open **ComplianceGate Radar**, choose fix version `2.4` → `NO GO`, coverage `3 of 3`, reasons per issue. Click *Export Release Dossier to Confluence*.
+7. Open the *Auditor Sample* tab, type any seed and click *Draw sample*; draw again with the same seed and get the same sample. Click *Publish sample pack to Confluence*.
+8. In Rovo chat, pick *ComplianceGate Assistant* and ask: *"Is fix version 2.4 ready to ship?"*
+
+## What is verified, and what is not claimed
+
+- Verified by tests (`npm test`, 36 tests): every row of the probe table above; self-approval, retroactive approval, approval after the release date, revoked approval, approval by status transition, stale and re-approved changes, unreadable history and Confluence giving `UNKNOWN`, fingerprint stability, output escaping, the change timeline (self-approval, late approval, edit after approval), "Disable TLS 1.0/1.1" treated as hardening while "disable TLS verification" is flagged; the audit sample is identical for the same seed whatever order Jira returns issues in, and a test re-performs the selection independently exactly as the Confluence page instructs. A backend test runs the real resolvers against a fake Jira: a 60-issue fix version is audited 60/60 in 5 API calls, and no user-triggered path calls `asApp()`.
+- Verified live on our Jira Cloud site (22 Dec 2026, project PAY, fix version 2.4, two real users): keyword-only ticket → `NEEDS EVIDENCE` 0/100 with every technical control `CLAIMED`; posting our checklist and re-scanning → unchanged; assignee's own "Approved" → `BLOCKED MISSING EVIDENCE` (self-approval); second user's "Approved" then Done → `READY TO SHIP`; description edited after approval → `STALE APPROVAL`; Done without approval → blocked; "Skipped peer review" → `BLOCKED CRITICAL RISK`; Radar on fix version 2.4 (13 issues) → `NO GO`, "audited 13 of 13", 4 API calls; auditor sample with seed `FY2026-Q4-auditor` → 3 exceptions in 10, order re-computed independently in Python matched row by row, sample pack published to Confluence; with the validator on the Done transition, Jira rejected PAY-1 ("has no independent approval") and PAY-4 ("approval is stale") and accepted PAY-6 (independent approval).
+- Verified live in Rovo (22 Dec 2026, on an Atlassian Forge demo site with Rovo enabled, project PLAT, fix version 4.1, five issues set up as ready / claims only / critical risk / stale / no approval): *"Is fix version 4.1 of project PLAT ready to ship?"* → `NO_GO`, 1 of 5 ready, with the correct verdict for each issue; *"Draw an audit sample ... with seed PLAT-4.1-Q1-audit"* → population 3, order PLAT-33512, PLAT-33514, PLAT-33510, matching an independent Python re-computation.
+- Not tested live: the `rovo:mcp` endpoint from an external MCP client, and the Rovo actions `publish-compliance-report` and `add-remediation-checklist` (the same functions are exercised by the panel, the Radar and the tests).
+- Fixed after the live run: the Auditor Sample table could keep the previous draw's row order when a second seed was drawn on the same page (UI Kit reused rows with the same keys). The sampler itself was correct; rows now carry the draw's identity and a `#` column, and the re-draw was checked live.
+- Not claimed: ComplianceGate does not certify compliance and does not replace an auditor. It reads approvals from Jira comments and status transitions only, not from Bitbucket/GitHub pull requests or CI. Technical-control checks are text checks on linked Confluence pages, so they prove a control was documented, not that it was implemented.
+
+## Development
 
 ```bash
 npm install
-node --test test/engine.test.mjs
+npm test        # engine + backend wiring tests
+npx eslint src
 forge lint
-forge deploy -e production
+forge deploy --non-interactive -e development
 ```

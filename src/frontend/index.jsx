@@ -24,18 +24,83 @@ const FRAMEWORK_OPTIONS = [
   { label: 'PCI-DSS 4.0 (Payments & Banking)', value: 'PCIDSS' }
 ];
 
+// Lozenge colour per control status. VERIFIED / DOCUMENTED are the only passing states.
 const STATUS_APPEARANCE = {
-  PASS: 'success',
-  PARTIAL: 'inprogress',
+  VERIFIED: 'success',
+  DOCUMENTED: 'success',
+  PENDING: 'inprogress',
+  CLAIMED: 'moved',
+  UNKNOWN: 'default',
+  STALE: 'removed',
+  FAIL: 'removed',
   MISSING: 'removed'
 };
 
+// SectionMessage appearance per issue verdict.
 const VERDICT_APPEARANCE = {
   READY_TO_SHIP: 'success',
-  CONDITIONAL_REVIEW: 'warning',
+  NEEDS_EVIDENCE: 'warning',
+  UNKNOWN: 'information',
+  STALE_APPROVAL: 'error',
   BLOCKED_MISSING_EVIDENCE: 'error',
   BLOCKED_CRITICAL_RISK: 'error'
 };
+
+// Lozenge colour and label per timeline event kind (see engine.js "Change timeline").
+const TIMELINE_STYLE = {
+  status: { appearance: 'default', text: 'STATUS' },
+  done: { appearance: 'success', text: 'DONE' },
+  edit: { appearance: 'default', text: 'EDIT' },
+  'stale-edit': { appearance: 'removed', text: 'EDIT AFTER APPROVAL' },
+  approval: { appearance: 'success', text: 'APPROVED' },
+  'late-approval': { appearance: 'removed', text: 'APPROVED AFTER DONE' },
+  'self-approval': { appearance: 'removed', text: 'SELF-APPROVAL' }
+};
+
+/** Formats an ISO timestamp as "MM-DD HH:MM UTC" for compact timeline rows. */
+const shortTime = (isoText) => `${String(isoText).slice(5, 16).replace('T', ' ')} UTC`;
+
+/** One control row: id, title, points, status, explanation and evidence/claim tags. */
+const ControlRow = ({ ctrl }) => (
+  <Box padding="space.100" backgroundColor="color.background.neutral.subtle">
+    <Stack space="space.050">
+      <Inline spread="space-between" alignBlock="center">
+        <Inline space="space.100" alignBlock="center">
+          <Text>
+            {ctrl.id} — {ctrl.title}
+          </Text>
+          {ctrl.isCustom && <Lozenge appearance="new">CUSTOM POLICY</Lozenge>}
+        </Inline>
+        <Inline space="space.100" alignBlock="center">
+          <Lozenge appearance="default">
+            {ctrl.earnedPoints}/{ctrl.weight}
+          </Lozenge>
+          <Lozenge appearance={STATUS_APPEARANCE[ctrl.status] || 'default'}>{ctrl.status}</Lozenge>
+        </Inline>
+      </Inline>
+      <Text>{ctrl.recommendation}</Text>
+      {ctrl.evidence && ctrl.evidence.length > 0 && (
+        <TagGroup>
+          {ctrl.evidence.map((ev, idx) => (
+            <Tag key={`${ctrl.id}-ev-${idx}`} text={`${ev.who}: ${ev.what} @ ${String(ev.when).slice(0, 16)}`} color="greenLight" />
+          ))}
+        </TagGroup>
+      )}
+      {ctrl.citations && ctrl.citations.length > 0 && (
+        <TagGroup>
+          {ctrl.citations.map((cit, idx) => (
+            <Tag key={`${ctrl.id}-cit-${idx}`} text={`${cit.source.slice(0, 40)}: "${cit.keyword}"`} color="greenLight" />
+          ))}
+        </TagGroup>
+      )}
+      {ctrl.claim && ctrl.status === 'CLAIMED' && (
+        <TagGroup>
+          <Tag text={`Claim only — ${ctrl.claim.source}: "${ctrl.claim.keyword}"`} color="yellowLight" />
+        </TagGroup>
+      )}
+    </Stack>
+  </Box>
+);
 
 const App = () => {
   const [frameworkId, setFrameworkId] = useState('SOC2');
@@ -70,7 +135,7 @@ const App = () => {
       const res = await invoke('publishAuditToConfluence', { frameworkId });
       setAudit((prev) => ({ ...prev, ...res.auditResult }));
       setNotice({
-        title: 'Published Audit Report to Confluence',
+        title: 'Audit report published to Confluence',
         body: `Created page "${res.page.title}" in space ${res.page.spaceKey} (ID: ${res.page.pageId}).`
       });
     } catch (err) {
@@ -87,8 +152,8 @@ const App = () => {
     try {
       const res = await invoke('postRemediationChecklist', { frameworkId });
       setNotice({
-        title: 'Remediation Checklist Posted to Jira',
-        body: `Added structured remediation checklist comment (#${res.comment.commentId}) on ${res.comment.issueKey}.`
+        title: 'Remediation checklist posted to Jira',
+        body: `Added comment ${res.comment.commentId} on ${res.comment.issueKey}. ComplianceGate ignores its own comments, so this does not change the verdict.`
       });
     } catch (err) {
       setError(err?.message || 'Failed to post remediation checklist.');
@@ -104,8 +169,8 @@ const App = () => {
     try {
       const res = await invoke('seedDemoConfluenceSop');
       setNotice({
-        title: 'Sample Compliance SOP Created in Confluence',
-        body: `Created "${res.page.title}". Re-scanning issue to cross-check Confluence context...`
+        title: 'Sample change-management SOP created in Confluence',
+        body: `Created "${res.page.title}". Re-scanning...`
       });
       await runAudit(frameworkId);
     } catch (err) {
@@ -115,13 +180,13 @@ const App = () => {
     }
   };
 
-  const progressAppearance =
-    !audit ? 'default' : audit.score >= 80 && audit.riskFlags.length === 0 ? 'success' : 'default';
+  const evidenceControls = audit ? audit.controls.filter((c) => c.kind === 'evidence') : [];
+  const docControls = audit ? audit.controls.filter((c) => c.kind !== 'evidence') : [];
 
   return (
     <Stack space="space.200">
       <Inline spread="space-between" alignBlock="center">
-        <Heading as="h3">ComplianceGate — Ship Confidence</Heading>
+        <Heading as="h3">ComplianceGate — Proof before production</Heading>
         {audit && (
           <Inline space="space.100" alignBlock="center">
             {audit.scoreDelta !== null && audit.scoreDelta !== 0 && (
@@ -129,16 +194,8 @@ const App = () => {
                 {audit.scoreDelta > 0 ? `+${audit.scoreDelta}` : `${audit.scoreDelta}`} vs prev
               </Lozenge>
             )}
-            <Lozenge
-              appearance={
-                audit.verdict === 'READY_TO_SHIP'
-                  ? 'success'
-                  : audit.verdict === 'CONDITIONAL_REVIEW'
-                    ? 'moved'
-                    : 'removed'
-              }
-            >
-              Score: {audit.score}/100
+            <Lozenge appearance={audit.verdict === 'READY_TO_SHIP' ? 'success' : audit.verdict === 'NEEDS_EVIDENCE' ? 'moved' : 'removed'}>
+              Evidence: {audit.score}/100
             </Lozenge>
           </Inline>
         )}
@@ -146,9 +203,9 @@ const App = () => {
 
       {audit && (
         <ProgressBar
-          ariaLabel="Ship Confidence Score"
+          ariaLabel="Evidence score"
           value={Math.max(0, Math.min(1, audit.score / 100))}
-          appearance={progressAppearance}
+          appearance={audit.verdict === 'READY_TO_SHIP' ? 'success' : 'default'}
         />
       )}
 
@@ -160,7 +217,7 @@ const App = () => {
       />
 
       {error && (
-        <SectionMessage appearance="error" title="ComplianceGate Error">
+        <SectionMessage appearance="error" title="ComplianceGate error">
           <Text>{error}</Text>
         </SectionMessage>
       )}
@@ -174,7 +231,7 @@ const App = () => {
       {loading ? (
         <Inline alignBlock="center" space="space.100">
           <Spinner size="medium" />
-          <Text>Cross-checking Jira issue, Confluence SOPs, and risk anti-patterns...</Text>
+          <Text>Reading comment authors, status history and linked Confluence pages...</Text>
         </Inline>
       ) : (
         audit && (
@@ -184,32 +241,36 @@ const App = () => {
               title={`Verdict: ${audit.verdict.replaceAll('_', ' ')}`}
             >
               <Stack space="space.050">
+                <Text>{audit.verdictReason}</Text>
                 <Text>
-                  Framework: {audit.frameworkName} | Confluence SOPs scanned: {audit.confluenceDocsLinked}
-                </Text>
-                <Text>
-                  {audit.gaps.length === 0
-                    ? 'All required controls verified with zero critical anti-patterns.'
-                    : `${audit.gaps.length} finding(s) require attention before release sign-off.`}
+                  Framework: {audit.frameworkName} | Linked Confluence pages: {audit.confluenceDocsLinked} | Claims without
+                  evidence: {audit.claimsFound}
                 </Text>
               </Stack>
             </SectionMessage>
 
-            {audit.confluenceTitles && audit.confluenceTitles.length > 0 && (
-              <Box padding="space.100" backgroundColor="color.background.neutral.subtle">
-                <Stack space="space.050">
-                  <Text>Cross-Referenced Confluence SOPs:</Text>
-                  <TagGroup>
-                    {audit.confluenceTitles.map((t, idx) => (
-                      <Tag key={`sop-${idx}`} text={t.slice(0, 48)} color="blueLight" />
-                    ))}
-                  </TagGroup>
+            {audit.timeline && audit.timeline.length > 0 && (
+              <Box padding="space.150" backgroundColor="color.background.neutral.subtle">
+                <Stack space="space.100">
+                  <Heading as="h4">Change timeline (from Jira history)</Heading>
+                  {audit.timeline.map((ev, idx) => {
+                    const style = TIMELINE_STYLE[ev.kind] || TIMELINE_STYLE.status;
+                    return (
+                      <Inline key={`tl-${idx}`} space="space.100" alignBlock="center">
+                        <Text>{shortTime(ev.at)}</Text>
+                        <Lozenge appearance={style.appearance}>{style.text}</Lozenge>
+                        <Text>
+                          {ev.who}: {ev.label}
+                        </Text>
+                      </Inline>
+                    );
+                  })}
                 </Stack>
               </Box>
             )}
 
             {audit.riskFlags && audit.riskFlags.length > 0 && (
-              <SectionMessage appearance="error" title={`Risk Anti-Patterns Detected (${audit.riskFlags.length})`}>
+              <SectionMessage appearance="error" title={`Risk statements in ticket text (${audit.riskFlags.length})`}>
                 <Stack space="space.100">
                   {audit.riskFlags.map((flag) => (
                     <Stack key={flag.id} space="space.050">
@@ -229,45 +290,20 @@ const App = () => {
               </SectionMessage>
             )}
 
-            {audit.controls.map((ctrl) => (
-              <Box key={ctrl.id} padding="space.100" backgroundColor="color.background.neutral.subtle">
-                <Stack space="space.050">
-                  <Inline spread="space-between" alignBlock="center">
-                    <Inline space="space.100" alignBlock="center">
-                      <Text>
-                        {ctrl.id} — {ctrl.title}
-                      </Text>
-                      {ctrl.isCustom && <Lozenge appearance="new">CUSTOM POLICY</Lozenge>}
-                    </Inline>
-                    <Inline space="space.100" alignBlock="center">
-                      <Lozenge appearance="default">
-                        {ctrl.earnedPoints}/{ctrl.weight}
-                      </Lozenge>
-                      <Lozenge appearance={STATUS_APPEARANCE[ctrl.status] || 'default'}>
-                        {ctrl.status}
-                      </Lozenge>
-                    </Inline>
-                  </Inline>
-                  <Text>{ctrl.recommendation}</Text>
-                  {ctrl.citations && ctrl.citations.length > 0 && (
-                    <TagGroup>
-                      {ctrl.citations.map((cit, idx) => {
-                        const shortSource = cit.source.startsWith('Confluence SOP:')
-                          ? 'Confluence SOP'
-                          : cit.source.replace('Jira ', '');
-                        return (
-                          <Tag
-                            key={`${ctrl.id}-cit-${idx}`}
-                            text={`${shortSource}: "${cit.keyword}"`}
-                            color="greenLight"
-                          />
-                        );
-                      })}
-                    </TagGroup>
-                  )}
-                </Stack>
-              </Box>
+            <Heading as="h4">Change evidence (from Jira's own records)</Heading>
+            {evidenceControls.map((ctrl) => (
+              <ControlRow key={ctrl.id} ctrl={ctrl} />
             ))}
+
+            <Heading as="h4">Technical controls (documented in Confluence, not claimed in the ticket)</Heading>
+            {docControls.map((ctrl) => (
+              <ControlRow key={ctrl.id} ctrl={ctrl} />
+            ))}
+
+            <Text>
+              Evidence fingerprint {String(audit.evidenceFingerprint).slice(0, 16)}… | {audit.apiCalls} API calls | engine{' '}
+              {audit.engineVersion}
+            </Text>
 
             <ButtonGroup label="ComplianceGate actions">
               <Button appearance="primary" onClick={handlePublish} isDisabled={Boolean(busyAction)}>
@@ -276,7 +312,7 @@ const App = () => {
               <Button onClick={handlePostChecklist} isDisabled={Boolean(busyAction)}>
                 {busyAction === 'checklist' ? 'Posting...' : 'Post Checklist to Jira'}
               </Button>
-              {audit.confluenceDocsLinked === 0 && (
+              {audit.confluenceTitles && audit.confluenceTitles.length === 0 && (
                 <Button appearance="subtle" onClick={handleSeedSop} isDisabled={Boolean(busyAction)}>
                   {busyAction === 'seed' ? 'Seeding SOP...' : 'Seed Sample SOP'}
                 </Button>

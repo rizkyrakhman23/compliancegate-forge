@@ -17,6 +17,12 @@ modules:
       title: ComplianceGate Radar
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
 
+  jira:workflowValidator:
+    - key: compliancegate-independent-approval
+      name: "ComplianceGate: independent approval required"
+      description: Blocks the transition unless someone other than the assignee and reporter approved the change, the approval is not stale, and no critical risk is stated.
+      function: validatorFn
+
   rovo:mcp:
     - key: compliancegate-mcp-server
       name: ComplianceGate MCP
@@ -25,21 +31,28 @@ modules:
         - audit-project-release
         - publish-compliance-report
         - add-remediation-checklist
+        - build-audit-sample
 
   rovo:agent:
     - key: compliancegate-auditor-agent
       name: ComplianceGate Assistant
-      description: Helps teams review Jira and Confluence readiness for SOC2, HIPAA, ISO-27001, and PCI-DSS.
+      description: "Checks Jira changes for real approval evidence: who approved, when, and before release."
       prompt: >
-        You are ComplianceGate Assistant, a helpful documentation and readiness assistant for Jira
-        and Confluence teams. When asked about a Jira issue or project release, use your tools
-        (audit-issue-compliance or audit-project-release) to summarize the Ship Confidence Score,
-        list any missing documentation items or risk notes, and offer to draft a Jira checklist
-        comment or Confluence summary page. Always remind users that human reviewers make all
-        final approval and compliance decisions.
+        You are ComplianceGate Assistant. You help release managers and auditors check change
+        management evidence in Jira. Use audit-issue-compliance for one issue and
+        audit-project-release for a project or a fix version (pass fixVersion when the user names
+        a release). Report the verdict and its verdictReason in plain words, then list the
+        controls that are not VERIFIED or DOCUMENTED with their recommendation. Explain that
+        ComplianceGate decides approvals only from Jira's own records (comment authors, timestamps,
+        status history) and that words typed into a ticket are claims, not evidence. If a result
+        is UNKNOWN, say which source could not be read. Never invent evidence, never call an issue
+        compliant yourself, and remind users that a human reviewer makes the final decision.
+        When an auditor asks for a sample, use build-audit-sample, always state the seed and the
+        population size, and explain that anyone can re-draw the same sample from the seed.
       conversationStarters:
-        - Check this Jira issue for SOC2 and HIPAA readiness
-        - Run a project release readiness scan
+        - Who approved this Jira issue, and was it before it was done?
+        - Is fix version 2.4 ready to ship?
+        - Draw an audit sample of 25 changes from fix version 2.4
         - Draft a remediation checklist comment on this ticket
         - Publish a readiness summary page to Confluence
       actions:
@@ -47,11 +60,12 @@ modules:
         - audit-project-release
         - publish-compliance-report
         - add-remediation-checklist
+        - build-audit-sample
 
   action:
     - key: audit-issue-compliance
       name: Audit Issue Compliance
-      description: Evaluates a Jira issue and linked Confluence SOPs against SOC2, HIPAA, ISO27001, or PCIDSS (plus custom organization policies), returning a Ship Confidence Score (0-100), critical anti-pattern risk flags, and evidence citations.
+      description: "Audits one Jira issue from its own history: independent approval, approval before Done, stale approvals, linked Confluence documentation and risk statements. Returns a verdict with its reason and a SHA-256 evidence fingerprint."
       function: auditActionFn
       actionVerb: GET
       inputs:
@@ -68,7 +82,7 @@ modules:
 
     - key: audit-project-release
       name: Audit Project Release Readiness
-      description: Scans up to 25 recent Jira issues in a project against linked Confluence SOPs and returns an executive GO/NO-GO release confidence score, blocker counts, and recurring control gaps.
+      description: Audits every issue in a fix version (up to 200, with coverage) or the 50 most recently updated issues, and returns GO_TO_SHIP, CONDITIONAL_GO, UNVERIFIED or NO_GO with counts and per-issue reasons.
       function: auditProjectActionFn
       actionVerb: GET
       inputs:
@@ -77,6 +91,11 @@ modules:
           type: string
           required: true
           description: The Jira project key to audit (e.g., CD).
+        fixVersion:
+          title: Fix Version
+          type: string
+          required: false
+          description: Fix version name or id to audit as one release (e.g., 2.4). Omit to audit recently updated issues.
         frameworkId:
           title: Compliance Framework
           type: string
@@ -85,7 +104,7 @@ modules:
 
     - key: publish-compliance-report
       name: Publish Compliance Audit Report
-      description: Audits a Jira issue and publishes an XML-safe structured ComplianceGate Audit Report page to Confluence.
+      description: Audits a Jira issue and publishes the result, with its evidence fingerprint, as a ComplianceGate Audit Report page in Confluence (created as the requesting user).
       function: publishActionFn
       actionVerb: CREATE
       inputs:
@@ -102,7 +121,7 @@ modules:
 
     - key: add-remediation-checklist
       name: Post Remediation Checklist to Jira
-      description: Audits a Jira issue and posts a structured ADF remediation checklist comment listing critical risk flags and missing compliance controls.
+      description: Audits a Jira issue and posts a remediation checklist comment listing the failed, stale, unknown and missing controls. ComplianceGate ignores its own comments in later audits.
       function: remediateActionFn
       actionVerb: CREATE
       inputs:
@@ -111,6 +130,38 @@ modules:
           type: string
           required: true
           description: The Jira issue key to comment on (e.g., CD-1).
+        frameworkId:
+          title: Compliance Framework
+          type: string
+          required: false
+          description: Framework ID — SOC2, HIPAA, ISO27001, or PCIDSS (defaults to SOC2).
+
+    - key: build-audit-sample
+      name: Build Auditor Sample
+      description: "Builds the change population of a fix version (completed changes by default) and draws a reproducible audit sample: SHA-256 of seed and issue key, lowest n. Returns each sampled change's approver, completion time, verdict and exceptions."
+      function: sampleActionFn
+      actionVerb: GET
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: The Jira project key (e.g., PAY).
+        fixVersion:
+          title: Fix Version
+          type: string
+          required: false
+          description: Fix version name or id that defines the population (e.g., 2.4).
+        seed:
+          title: Sample Seed
+          type: string
+          required: false
+          description: Seed chosen by the auditor. The same seed always gives the same sample.
+        sampleSize:
+          title: Sample Size
+          type: number
+          required: false
+          description: Number of changes to sample (default 25, max 200).
         frameworkId:
           title: Compliance Framework
           type: string
@@ -128,6 +179,10 @@ modules:
       handler: index.publishConfluenceReportAction
     - key: remediateActionFn
       handler: index.addRemediationChecklistAction
+    - key: sampleActionFn
+      handler: index.buildAuditSampleAction
+    - key: validatorFn
+      handler: index.validateIndependentApproval
 
 resources:
   - key: main
@@ -153,7 +208,7 @@ app:
   id: ari:cloud:ecosystem::app/ff3c501f-71b0-4aa2-b10c-8477cb5c9087
   rovo:
     tag: compgate
-    description: Jira + Confluence compliance gate, risk detector, and Ship Confidence Radar.
+    description: "Release evidence gate: approvals verified from Jira history, not ticket text."
     keywords:
       - compliance
       - soc2
