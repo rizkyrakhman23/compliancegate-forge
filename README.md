@@ -2,6 +2,8 @@
 
 > Built for **Codegeist 2026: Build with context. Ship with confidence.**
 > Runs entirely on Atlassian Forge (`nodejs24.x`): Jira issue panel + project page, Confluence, Forge KVS, a Rovo agent and Atlassian MCP (`rovo:mcp`). No external servers, no API keys, no data leaves Atlassian.
+>
+> **Demo video (2:13):** https://youtu.be/kvaGWHn2x20
 
 ---
 
